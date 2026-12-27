@@ -1,0 +1,174 @@
+# Opel-theme-AA-torque-
+# Tema "Pure Panel Style" per AA Torque (progetto originale: github.com/agronick/aa-torque, GPL v3)
+name: Compila AA Torque Pure Panel
+on:
+  workflow_dispatch:
+    inputs:
+      accento:
+        description: "Colore degli archi (#RRGGBB)"
+        default: "#FFFFFF"
+        required: true
+      sfondo:
+        description: "Colore dello sfondo (#RRGGBB)"
+        default: "#D6BA00"
+        required: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scarica il codice di AA Torque
+        uses: actions/checkout@v4
+        with:
+          repository: agronick/aa-torque
+          ref: a0f6cb1ee6010337899b3d0a5c35c67dc60eb6e9
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "19"
+      - name: Applica il tema
+        env:
+          ACCENTO: ${{ inputs.accento }}
+          SFONDO: ${{ inputs.sfondo }}
+        run: |
+          cat > "$RUNNER_TEMP/apply_theme.py" <<'FINE_SCRIPT'
+          import math, os, re, sys
+          from pathlib import Path
+          accent = os.environ.get("ACCENTO", "#FFFFFF").strip()
+          glow = os.environ.get("SFONDO", "#D6BA00").strip()
+          for c in (accent, glow):
+              if not re.fullmatch(r"#[0-9A-Fa-f]{6}", c):
+                  sys.exit("Colore non valido: usa il formato #RRGGBB")
+          def shade(k, alpha="FF"):
+              return "#" + alpha + "".join(f"{round(int(glow[i:i+2], 16)*k):02X}" for i in (1, 3, 5))
+          root = Path(sys.argv[1])
+          res = root / "app/src/main/res"
+          NS = 'xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"'
+          C = 240
+          def pt(r, deg):
+              a = math.radians(deg)
+              return f"{C + r*math.cos(a):.2f},{C + r*math.sin(a):.2f}"
+          def arc(r, a0, a1):
+              return f"M{pt(r,a0)} A{r},{r} 0 {1 if a1-a0 > 180 else 0} 1 {pt(r,a1)}"
+          def circle(r):
+              return f"M{C-r},{C} a{r},{r} 0 1 0 {2*r},0 a{r},{r} 0 1 0 {-2*r},0"
+          def stroke(d, color, w, cap="butt"):
+              return (f'<path android:pathData="{d}" android:strokeColor="{color}" '
+                      f'android:strokeWidth="{w}" android:strokeLineCap="{cap}"/>')
+          def radial(d, cx, cy, r, c0, c1):
+              return (f'<path android:pathData="{d}"><aapt:attr name="android:fillColor">'
+                      f'<gradient android:type="radial" android:centerX="{cx}" android:centerY="{cy}" '
+                      f'android:gradientRadius="{r}" android:startColor="{c0}" android:endColor="{c1}"/>'
+                      f'</aapt:attr></path>')
+          def save(name, body, vp=480, dp=240):
+              (res / "drawable" / f"{name}.xml").write_text(
+                  f'<vector {NS} android:width="{dp}dp" android:height="{dp}dp" '
+                  f'android:viewportWidth="{vp}" android:viewportHeight="{vp}">'
+                  + "".join(body) + "</vector>\n", encoding="utf-8")
+          ACC = "@color/pp_accent"
+          # Quadrante: velo scuro per leggere bene i numeri + arco bianco sottile
+          base = [radial(circle(208), C, C, 208, "#73000000", "#26000000"),
+                  stroke(arc(208, 135, 405), "#FFF4F1E0", 3.5, "round")]
+          ticks = [stroke(f"M{pt(194, 135+270*i/8)} L{pt(207, 135+270*i/8)}", "#FFFFFFFF", 3.5) for i in range(9)]
+          needle = [stroke(f"M{C},39 L{C},66", ACC, 10, "round")]
+          # Sfondo: alone ellittico + righe orizzontali sottili (visibile la fascia centrale)
+          lines = " ".join(f"M0,{y/2} H480" for y in range(3, 960, 5))
+          full = "M0,0 H480 V480 H0 Z"
+          def backdrop(d):
+              return [f'<path android:pathData="{full}" android:fillColor="{shade(.10)}"/>',
+                      '<group android:pivotX="240" android:pivotY="240" android:scaleX="1.0" android:scaleY="0.62">',
+                      radial("M0,-200 H480 V680 H0 Z", C, C, 285, shade(1), shade(1, "00")),
+                      '</group>', stroke(d, "#38000000", 0.9),
+                      # Vignettatura nera ai bordi
+                      '<group android:pivotX="240" android:pivotY="240" android:scaleX="1.0" android:scaleY="0.55">'
+                      '<path android:pathData="M0,-200 H480 V680 H0 Z"><aapt:attr name="android:fillColor">'
+                      '<gradient android:type="radial" android:centerX="240" android:centerY="240" android:gradientRadius="285">'
+                      '<item android:offset="0" android:color="#00000000"/><item android:offset="0.4" android:color="#00000000"/>'
+                      '<item android:offset="0.75" android:color="#8C000000"/><item android:offset="1" android:color="#F2000000"/>'
+                      '</gradient></aapt:attr></path></group>']
+          save("dial_background_blank_purepanel", base)
+          save("dial_background_marks_purepanel", base + ticks)
+          save("needle_purepanel", needle)
+          save("background_incar_purepanel", backdrop(lines), dp=600)
+          icon = backdrop("M0,0 H480") + base + [stroke(arc(184, 135, 300), ACC, 38)]
+          save("ic_theme_purepanel", icon, dp=48)
+          save("thumb_background_incar_purepanel", backdrop("M0,0 H480"), dp=48)
+
+          def edit(path, pairs):
+              p = root / path
+              t = p.read_text(encoding="utf-8")
+              for old, new in pairs:
+                  if t.count(old) != 1:
+                      sys.exit(f"{path}: atteso 1 punto di modifica, trovati {t.count(old)}: {old[:50]}")
+                  t = t.replace(old, new)
+              p.write_text(t, encoding="utf-8")
+          def add(item, new):
+              return (f"<item>{item}</item>", f"<item>{item}</item>\n        <item>{new}</item>")
+          edit("app/src/main/res/values/arrays.xml", [
+              add("Bolt", "Pure Panel Style"),
+              add("@drawable/ic_theme_bolt", "@drawable/ic_theme_purepanel"),
+              add("@style/AppTheme.Bolt", "@style/AppTheme.PurePanel"),
+              add("@drawable/thumb_background_incar_bolt", "@drawable/thumb_background_incar_purepanel"),
+              add("@string/bg_bolt", "@string/bg_purepanel"),
+              add("background_incar_bolt", "background_incar_purepanel")])
+          edit("app/src/main/res/values/strings.xml", [
+              ("</resources>", '    <string name="bg_purepanel" translatable="false">Pure Panel Style</string>\n</resources>')])
+          edit("app/src/main/res/values/colors.xml", [
+              ("</resources>", f'    <color name="pp_accent">{accent}</color>\n</resources>')])
+          edit("app/src/main/res/values/styles.xml", [("</resources>", """
+              <style name="AppTheme.PurePanel" parent="AppTheme">
+                  <item name="themedCarBackground">@drawable/background_incar_purepanel</item>
+                  <item name="themedDialBackground">@drawable/dial_background_marks_purepanel</item>
+                  <item name="themedEmptyDialBackground">@drawable/dial_background_blank_purepanel</item>
+                  <item name="themedBlankDialBackground">@drawable/dial_background_blank_purepanel</item>
+                  <item name="themedNeedle">@drawable/needle_purepanel</item>
+                  <item name="themedStopWatchBackground">@drawable/dial_background_marks_purepanel</item>
+                  <item name="themedNeedleColor">@color/pp_accent</item>
+                  <item name="sv_withIndicatorLight">false</item>
+                  <item name="sv_indicatorLightColor">#00FFFFFF</item>
+                  <item name="sv_indicatorColor">@color/aqua</item>
+                  <item name="sv_indicatorWidth">0dp</item>
+                  <item name="sv_tickPadding">10dp</item>
+                  <item name="sv_tickRotation">false</item>
+              </style>
+          </resources>""")])
+          # Al primo avvio: tema gia' attivo, archi pieni e niente numeri sulla scala
+          p = root / "app/src/main/java/com/aatorque/prefs/PrefStore.kt"
+          t = p.read_text(encoding="utf-8")
+          if t.count("    ticksActive: true\n") != 3 or t.count("    highVisActive: true\n") != 1:
+              sys.exit("PrefStore.kt: configurazione iniziale inattesa")
+          t = t.replace("    highVisActive: true\n", "").replace("    ticksActive: true\n", "    highVisActive: true\n")
+          p.write_text(t, encoding="utf-8")
+          edit("app/src/main/java/com/aatorque/prefs/PrefStore.kt", [
+              ('selectedTheme: "Electro Vehicle"', 'selectedTheme: "Pure Panel Style"'),
+              ('selectedBackground: "background_incar_ev"', 'selectedBackground: "background_incar_purepanel"'),
+              ('selectedFont: "ev"', 'selectedFont: "frutiger"'),
+              ("maxValue: 10000", "maxValue: 8000"), ("maxValue: 160", "maxValue: 220"),
+              ('label: "RPM"', 'label: "Giri"'), ('label: "Speed"', 'label: "Velocità"'),
+              ('label: "Throttle"', 'label: "Farfalla"')])
+          # Nome pacchetto diverso: si installa accanto all'AA Torque originale
+          edit("app/build.gradle", [('applicationId "com.aatorque.stats"', 'applicationId "com.aatorque.stats.purepanel"')])
+          for f in res.glob("values*/strings.xml"):
+              t = f.read_text(encoding="utf-8")
+              t = re.sub(r'(<string name="(?:app_name|app_car_service_name)"[^>]*>)[^<]*(</string>)', r"\1AA Torque PP\2", t)
+              f.write_text(t, encoding="utf-8")
+          print("Tema applicato, accento", accent)
+          FINE_SCRIPT
+          python3 "$RUNNER_TEMP/apply_theme.py" .
+      - name: Compila
+        run: |
+          echo "" >> local.properties
+          chmod +x gradlew
+          ./gradlew assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk aa-torque-purepanel.apk
+      - name: Pubblica l'APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "purepanel-${{ github.run_number }}" aa-torque-purepanel.apk
+          --repo "${{ github.repository }}"
+          --title "AA Torque Pure Panel ${{ github.run_number }}"
+          --notes "Tema non ufficiale per AA Torque (GPL v3). Accento ${{ inputs.accento }}"
+
